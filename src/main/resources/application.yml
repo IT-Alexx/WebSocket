@@ -1,0 +1,10 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: ws-feed-demo
+
+logging:
+  level:
+    com.example.wsfeed: INFO

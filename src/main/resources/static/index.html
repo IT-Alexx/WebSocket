@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebSocket 实时推送 & 聚合节流验证台</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { font-family: ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+        .bg-glow {
+            background:
+                radial-gradient(1200px 600px at 10% -10%, rgba(99,102,241,.18), transparent 60%),
+                radial-gradient(900px 500px at 110% 10%, rgba(217,70,239,.12), transparent 60%),
+                #020617;
+        }
+        @keyframes flash { 0% { color:#fbbf24; transform:scale(1.12); } 100% { transform:scale(1); } }
+        .flash { animation: flash .45s ease-out; display:inline-block; }
+        @keyframes pop { 0% { opacity:0; transform:translateY(6px); } 15% { opacity:1; transform:translateY(0); } 100% { opacity:0; transform:translateY(-16px); } }
+        .pop { animation: pop 1s ease-out forwards; }
+        .scroll-thin::-webkit-scrollbar { width:8px; }
+        .scroll-thin::-webkit-scrollbar-thumb { background:rgba(148,163,184,.25); border-radius:8px; }
+        .scroll-thin::-webkit-scrollbar-track { background:transparent; }
+    </style>
+</head>
+<body class="bg-glow min-h-screen text-slate-200">
+
+<!-- ============ Header ============ -->
+<header class="sticky top-0 z-20 border-b border-white/10 bg-slate-950/70 backdrop-blur">
+    <div class="max-w-7xl mx-auto px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+        <div class="flex items-center gap-3">
+            <div class="h-10 w-10 rounded-xl bg-gradient-to-br from-indigo-500 to-fuchsia-500 grid place-items-center text-xl shadow-lg shadow-indigo-500/30">⚡</div>
+            <div>
+                <h1 class="text-lg font-semibold tracking-tight">WebSocket 实时推送 & 聚合节流验证台</h1>
+                <p class="text-xs text-slate-400">Spring Boot 3 · 原生 WebSocket · <code class="text-slate-300">/ws/feed</code></p>
+            </div>
+        </div>
+        <div class="flex items-center gap-3">
+            <div class="flex items-center gap-2 rounded-full bg-slate-900/80 px-4 py-2 ring-1 ring-white/10">
+                <span class="relative flex h-3 w-3">
+                    <span id="ledPing" class="absolute inline-flex h-full w-full rounded-full opacity-75"></span>
+                    <span id="led" class="relative inline-flex h-3 w-3 rounded-full bg-slate-500"></span>
+                </span>
+                <span id="connText" class="text-sm font-medium">未连接</span>
+                <span id="sessionId" class="text-xs text-slate-500 font-mono"></span>
+            </div>
+            <button id="connBtn" class="rounded-full px-4 py-2 text-sm font-medium ring-1 ring-white/10 bg-slate-800 hover:bg-slate-700 transition">连接</button>
+        </div>
+    </div>
+</header>
+
+<main class="max-w-7xl mx-auto px-6 py-6 space-y-6">
+
+    <!-- ============ Controls & Stats ============ -->
+    <section class="grid gap-4 lg:grid-cols-4">
+        <!-- 模拟流量 -->
+        <div class="rounded-2xl bg-slate-900/70 ring-1 ring-white/10 p-5 flex flex-col justify-between">
+            <div class="flex items-start justify-between gap-3">
+                <div>
+                    <div class="text-sm text-slate-400">模拟流量</div>
+                    <div id="simLabel" class="mt-1 text-xl font-semibold">已停止</div>
+                </div>
+                <button id="simSwitch" role="switch" aria-checked="false"
+                        class="relative inline-flex h-8 w-14 shrink-0 items-center rounded-full bg-slate-700 transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-400/50">
+                    <span id="simKnob" class="inline-block h-6 w-6 translate-x-1 rounded-full bg-white shadow transition-transform"></span>
+                </button>
+            </div>
+            <p class="mt-4 text-xs text-slate-500 leading-relaxed">
+                调用 <code class="text-slate-300">POST /api/sim/toggle</code>，后端定时线程池每秒随机产生
+                <b class="text-slate-300">50~100</b> 次点赞（按权重分布到 5 条帖子）。
+            </p>
+        </div>
+
+        <!-- 推送模式 -->
+        <div class="rounded-2xl bg-slate-900/70 ring-1 ring-white/10 p-5 flex flex-col justify-between">
+            <div>
+                <div class="text-sm text-slate-400">推送模式</div>
+                <div class="mt-3 grid grid-cols-2 rounded-xl bg-slate-800/80 p-1 ring-1 ring-white/5">
+                    <button data-mode="REALTIME" class="mode-btn rounded-lg px-3 py-2 text-sm font-medium transition">⚡ 实时直推</button>
+                    <button data-mode="AGGREGATED" class="mode-btn rounded-lg px-3 py-2 text-sm font-medium transition">⏱ 1秒聚合</button>
+                </div>
+            </div>
+            <p id="modeDesc" class="mt-4 text-xs text-slate-500 leading-relaxed"></p>
+        </div>
+
+        <!-- 统计 + 图表 -->
+        <div class="lg:col-span-2 rounded-2xl bg-slate-900/70 ring-1 ring-white/10 p-5">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                <div>
+                    <div class="text-xs text-slate-400">接收帧 / 秒</div>
+                    <div id="statFps" class="text-2xl font-bold tabular-nums text-amber-300">0</div>
+                </div>
+                <div>
+                    <div class="text-xs text-slate-400">点赞增量 / 秒</div>
+                    <div id="statLps" class="text-2xl font-bold tabular-nums text-emerald-300">0</div>
+                </div>
+                <div>
+                    <div class="text-xs text-slate-400">每帧承载点赞</div>
+                    <div id="statRatio" class="text-2xl font-bold tabular-nums text-sky-300">-</div>
+                </div>
+                <div>
+                    <div class="text-xs text-slate-400">累计接收帧</div>
+                    <div id="statTotal" class="text-2xl font-bold tabular-nums">0</div>
+                </div>
+            </div>
+            <div class="mt-4 relative">
+                <canvas id="chart" class="w-full h-24 block"></canvas>
+                <div class="absolute top-0 right-0 flex items-center gap-3 text-[11px] text-slate-400">
+                    <span class="flex items-center gap-1"><i class="inline-block h-2 w-2 rounded-sm bg-amber-400"></i>实时</span>
+                    <span class="flex items-center gap-1"><i class="inline-block h-2 w-2 rounded-sm bg-emerald-400"></i>聚合</span>
+                    <span id="chartMax" class="font-mono"></span>
+                </div>
+            </div>
+            <div class="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-slate-500 font-mono">
+                <span>服务端在线连接: <b id="srvConn" class="text-slate-300">-</b></span>
+                <span>服务端累计推送帧: <b id="srvFrames" class="text-slate-300">-</b></span>
+                <span>服务端累计点赞事件: <b id="srvLikes" class="text-slate-300">-</b></span>
+                <span>近 1 秒模拟计划: <b id="srvPlanned" class="text-slate-300">-</b></span>
+            </div>
+        </div>
+    </section>
+
+    <!-- ============ Posts & Log ============ -->
+    <section class="grid gap-6 lg:grid-cols-5">
+        <!-- 帖子 -->
+        <div class="lg:col-span-3 space-y-3">
+            <div class="flex items-center justify-between">
+                <h2 class="text-sm font-semibold text-slate-300">帖子 <span class="text-slate-500 font-normal">（点击右侧按钮发送 SUB / UNSUB）</span></h2>
+                <div class="flex gap-2">
+                    <button id="subAll" class="rounded-lg px-3 py-1.5 text-xs bg-indigo-500/20 text-indigo-200 ring-1 ring-indigo-400/30 hover:bg-indigo-500/30 transition">全部订阅</button>
+                    <button id="unsubAll" class="rounded-lg px-3 py-1.5 text-xs bg-slate-800 text-slate-300 ring-1 ring-white/10 hover:bg-slate-700 transition">全部退订</button>
+                </div>
+            </div>
+            <div id="posts" class="space-y-3">
+                <div class="rounded-2xl bg-slate-900/50 ring-1 ring-white/10 p-8 text-center text-slate-500 text-sm">等待 WebSocket 连接…</div>
+            </div>
+        </div>
+
+        <!-- 日志 -->
+        <div class="lg:col-span-2 rounded-2xl bg-slate-900/70 ring-1 ring-white/10 flex flex-col h-[640px]">
+            <div class="flex items-center justify-between gap-2 px-4 py-3 border-b border-white/10">
+                <div>
+                    <h2 class="text-sm font-semibold text-slate-300">WebSocket 原始消息日志</h2>
+                    <div class="text-[11px] text-slate-500 font-mono">
+                        <span class="text-emerald-400">↓ <b id="cntIn">0</b></span>
+                        <span class="ml-2 text-cyan-400">↑ <b id="cntOut">0</b></span>
+                        <span class="ml-2">显示最近 <span id="maxLines"></span> 行</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 text-xs">
+                    <label class="flex items-center gap-1 text-slate-400 cursor-pointer select-none">
+                        <input id="autoScroll" type="checkbox" checked class="accent-indigo-500"> 自动滚动
+                    </label>
+                    <button id="pauseBtn" class="rounded-md px-2.5 py-1 bg-slate-800 ring-1 ring-white/10 hover:bg-slate-700">暂停</button>
+                    <button id="clearBtn" class="rounded-md px-2.5 py-1 bg-slate-800 ring-1 ring-white/10 hover:bg-slate-700">清空</button>
+                </div>
+            </div>
+            <div id="log" class="flex-1 overflow-y-auto scroll-thin font-mono text-[11.5px] leading-5 py-2"></div>
+            <form id="sendForm" class="flex gap-2 p-3 border-t border-white/10">
+                <input id="sendInput" autocomplete="off"
+                       class="flex-1 min-w-0 rounded-lg bg-slate-950/70 px-3 py-2 text-xs font-mono ring-1 ring-white/10 focus:outline-none focus:ring-indigo-400/60"
+                       value='{"type":"SUB","postIds":[1,2]}'>
+                <button class="rounded-lg px-3 py-2 text-xs font-medium bg-indigo-500 hover:bg-indigo-400 text-white transition">发送</button>
+            </form>
+        </div>
+    </section>
+
+    <footer class="pb-6 text-center text-xs text-slate-600">
+        切换到「1秒聚合」后观察：接收帧/秒 大幅下降，而 点赞增量/秒 不变 —— 这就是聚合节流的价值。
+    </footer>
+</main>
+
+<script>
+(() => {
+    // ------------------------------------------------------------ 状态
+    const WS_URL = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/feed';
+    const MAX_LOG_LINES = 400;
+    const AVATAR_GRADIENTS = [
+        'from-indigo-500 to-violet-500', 'from-fuchsia-500 to-pink-500', 'from-sky-500 to-cyan-400',
+        'from-amber-500 to-orange-500', 'from-emerald-500 to-teal-400'
+    ];
+
+    const state = {
+        ws: null,
+        sessionId: null,
+        manualClose: false,
+        retry: 0,
+        reconnectTimer: null,
+        mode: 'REALTIME',
+        simRunning: false,
+        posts: new Map(),       // id -> {id,title,author,content,likes,frames}
+        subs: new Set(),        // 服务端确认的订阅
+        desired: null,          // 用户期望的订阅（断线重连后自动恢复）
+        sec: { frames: 0, likes: 0 },
+        totalFrames: 0, cntIn: 0, cntOut: 0,
+        history: [],            // [{fps, mode}]
+        paused: false,
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const fmt = (n) => Number(n).toLocaleString('en-US');
+
+    // ------------------------------------------------------------ 连接
+    function connect() {
+        if (state.ws && (state.ws.readyState === WebSocket.CONNECTING || state.ws.readyState === WebSocket.OPEN)) return;
+        clearTimeout(state.reconnectTimer);
+        state.manualClose = false;
+        setConn('connecting');
+        logSys('正在连接 ' + WS_URL);
+
+        const ws = new WebSocket(WS_URL);
+        state.ws = ws;
+        ws.onopen = () => { state.retry = 0; setConn('open'); logSys('连接已建立'); };
+        ws.onmessage = (e) => onFrame(e.data);
+        ws.onerror = () => logSys('连接错误', true);
+        ws.onclose = (e) => {
+            if (state.ws !== ws) return;
+            state.sessionId = null;
+            state.subs.clear();
+            renderSubs();
+            logSys(`连接关闭 code=${e.code}${e.reason ? ' reason=' + e.reason : ''}`);
+            if (state.manualClose) { setConn('closed'); return; }
+            const delay = Math.min(10000, 1000 * 2 ** state.retry++);
+            setConn('reconnecting', delay);
+            state.reconnectTimer = setTimeout(connect, delay);
+        };
+    }
+
+    function disconnect() {
+        state.manualClose = true;
+        clearTimeout(state.reconnectTimer);
+        if (state.ws) state.ws.close(1000, 'manual');
+        setConn('closed');
+    }
+
+    function send(obj) {
+        if (!state.ws || state.ws.readyState !== WebSocket.OPEN) { logSys('未连接，无法发送', true); return false; }
+        const raw = typeof obj === 'string' ? obj : JSON.stringify(obj);
+        state.ws.send(raw);
+        state.cntOut++;
+        logLine('out', raw, 'OUT');
+        return true;
+    }
+
+    function setConn(status, delay) {
+        const led = $('led'), ping = $('ledPing'), text = $('connText'), btn = $('connBtn');
+        const cfg = {
+            open:         ['bg-emerald-400', 'bg-emerald-400 animate-ping', '已连接', '断开'],
+            connecting:   ['bg-amber-400', 'bg-amber-400 animate-ping', '连接中…', '取消'],
+            reconnecting: ['bg-amber-500', 'bg-amber-500 animate-ping', `重连中（${Math.round((delay || 0) / 1000)}s）`, '取消'],
+            closed:       ['bg-rose-500', '', '已断开', '连接'],
+        }[status];
+        led.className = 'relative inline-flex h-3 w-3 rounded-full ' + cfg[0];
+        ping.className = 'absolute inline-flex h-full w-full rounded-full opacity-75 ' + cfg[1];
+        text.textContent = cfg[2];
+        btn.textContent = cfg[3];
+        btn.dataset.status = status;
+        $('sessionId').textContent = status === 'open' && state.sessionId ? '#' + state.sessionId.slice(0, 8) : '';
+    }
+
+    // ------------------------------------------------------------ 收帧处理
+    function onFrame(raw) {
+        state.sec.frames++;
+        state.totalFrames++;
+        state.cntIn++;
+        let msg = null;
+        try { msg = JSON.parse(raw); } catch (_) { /* 非 JSON 也照样记录 */ }
+        logLine('in', raw, msg && msg.type ? msg.type : 'RAW');
+        if (!msg) return;
+
+        switch (msg.type) {
+            case 'WELCOME':
+                state.sessionId = msg.sessionId;
+                setConn('open');
+                applyState(msg);
+                renderPosts(msg.posts || []);
+                if (state.desired === null) state.desired = new Set((msg.posts || []).map(p => p.id));
+                if (state.desired.size) send({ type: 'SUB', postIds: [...state.desired] });
+                break;
+            case 'ACK':
+                state.subs = new Set(msg.subscribed || []);
+                state.desired = new Set(state.subs); // 断线重连后按此恢复订阅
+                renderSubs();
+                break;
+            case 'LIKE':
+                applyUpdate(msg.postId, msg.likes, msg.delta);
+                break;
+            case 'AGG':
+                (msg.updates || []).forEach(u => applyUpdate(u.postId, u.likes, u.delta));
+                break;
+            case 'STATE':
+                applyState(msg);
+                break;
+        }
+    }
+
+    function applyState(s) {
+        if (s.mode) state.mode = s.mode;
+        if (typeof s.simRunning === 'boolean') state.simRunning = s.simRunning;
+        renderMode();
+        renderSim();
+    }
+
+    function applyUpdate(id, likes, delta) {
+        state.sec.likes += delta || 0;
+        const p = state.posts.get(id);
+        if (!p) return;
+        // 多线程并发推送时帧可能乱序到达，取最大值保证单调递增
+        p.likes = Math.max(p.likes, likes);
+        p.frames++;
+        const el = $('pl-' + id);
+        el.textContent = fmt(p.likes);
+        restartAnim(el, 'flash');
+        $('pf-' + id).textContent = fmt(p.frames);
+        $('pd-' + id).textContent = '+' + delta;
+        const pop = $('pp-' + id);
+        pop.textContent = '+' + delta;
+        restartAnim(pop, 'pop');
+    }
+
+    function restartAnim(el, cls) {
+        el.classList.remove(cls);
+        void el.offsetWidth; // 触发重排以重启动画
+        el.classList.add(cls);
+    }
+
+    // ------------------------------------------------------------ 渲染
+    function renderPosts(list) {
+        const box = $('posts');
+        box.innerHTML = '';
+        list.forEach((p, idx) => {
+            const old = state.posts.get(p.id);
+            state.posts.set(p.id, { ...p, frames: old ? old.frames : 0 });
+            const card = document.createElement('div');
+            card.id = 'post-' + p.id;
+            card.className = 'post-card rounded-2xl bg-slate-900/70 ring-1 ring-white/10 p-4 flex items-center gap-4 transition';
+            card.innerHTML = `
+                <div class="h-11 w-11 shrink-0 rounded-full bg-gradient-to-br ${AVATAR_GRADIENTS[idx % AVATAR_GRADIENTS.length]} grid place-items-center font-semibold uppercase">${esc(p.author[0] || '?')}</div>
+                <div class="flex-1 min-w-0">
+                    <div class="flex items-center gap-2">
+                        <span class="text-xs font-mono text-slate-500">#${p.id}</span>
+                        <span class="font-medium truncate">${esc(p.title)}</span>
+                        <span class="text-xs text-slate-500 shrink-0">@${esc(p.author)}</span>
+                    </div>
+                    <p class="text-sm text-slate-400 truncate">${esc(p.content)}</p>
+                    <div class="mt-1.5 flex items-center gap-4 text-[11px] text-slate-500 font-mono">
+                        <span>收到帧 <b id="pf-${p.id}" class="text-slate-300">${fmt(state.posts.get(p.id).frames)}</b></span>
+                        <span>最近变动 <b id="pd-${p.id}" class="text-slate-300">-</b></span>
+                        <span id="ps-${p.id}" class="rounded px-1.5 py-0.5 bg-slate-800 text-slate-400">未订阅</span>
+                    </div>
+                </div>
+                <div class="relative w-28 text-right">
+                    <div class="text-[11px] text-slate-500">❤ 点赞</div>
+                    <span id="pl-${p.id}" class="text-2xl font-bold tabular-nums">${fmt(p.likes)}</span>
+                    <span id="pp-${p.id}" class="absolute -top-3 right-0 text-xs font-semibold text-emerald-400 opacity-0"></span>
+                </div>
+                <div class="flex flex-col gap-2 shrink-0">
+                    <button data-sub="${p.id}" class="sub-btn w-20 rounded-lg px-2 py-1.5 text-xs font-medium transition"></button>
+                    <button data-like="${p.id}" class="w-20 rounded-lg px-2 py-1.5 text-xs bg-slate-800 ring-1 ring-white/10 hover:bg-slate-700 transition">👍 +1</button>
+                </div>`;
+            box.appendChild(card);
+        });
+        renderSubs();
+    }
+
+    function renderSubs() {
+        state.posts.forEach((_, id) => {
+            const on = state.subs.has(id);
+            const card = $('post-' + id), btn = document.querySelector(`[data-sub="${id}"]`), tag = $('ps-' + id);
+            if (!card) return;
+            card.classList.toggle('opacity-50', !on);
+            btn.textContent = on ? '退订' : '订阅';
+            btn.className = 'sub-btn w-20 rounded-lg px-2 py-1.5 text-xs font-medium transition ' +
+                (on ? 'bg-slate-800 text-slate-300 ring-1 ring-white/10 hover:bg-rose-500/20 hover:text-rose-200'
+                    : 'bg-indigo-500 text-white hover:bg-indigo-400');
+            tag.textContent = on ? '已订阅' : '未订阅';
+            tag.className = 'rounded px-1.5 py-0.5 ' + (on ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-slate-400');
+        });
+    }
+
+    function renderMode() {
+        document.querySelectorAll('.mode-btn').forEach(b => {
+            const active = b.dataset.mode === state.mode;
+            const color = b.dataset.mode === 'REALTIME' ? 'bg-amber-500 text-slate-950' : 'bg-emerald-500 text-slate-950';
+            b.className = 'mode-btn rounded-lg px-3 py-2 text-sm font-medium transition ' +
+                (active ? color + ' shadow' : 'text-slate-400 hover:text-slate-200');
+        });
+        $('modeDesc').innerHTML = state.mode === 'REALTIME'
+            ? '每一次点赞立即推送一帧 <code class="text-amber-300">LIKE</code>，帧数 ≈ 点赞次数，高并发下浏览器与网络压力大。'
+            : '1 秒窗口内的点赞在服务端合并，窗口结束时每个连接只收到一帧 <code class="text-emerald-300">AGG</code>（含各帖最新总数与合并增量）。';
+    }
+
+    function renderSim() {
+        const on = state.simRunning;
+        const sw = $('simSwitch');
+        sw.setAttribute('aria-checked', on);
+        sw.classList.toggle('bg-emerald-500', on);
+        sw.classList.toggle('bg-slate-700', !on);
+        $('simKnob').classList.toggle('translate-x-7', on);
+        $('simKnob').classList.toggle('translate-x-1', !on);
+        $('simLabel').innerHTML = on
+            ? '<span class="text-emerald-300">运行中</span> <span class="text-xs text-slate-500 font-normal">50~100 赞/秒</span>'
+            : '<span class="text-slate-300">已停止</span>';
+    }
+
+    function esc(s) {
+        return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    // ------------------------------------------------------------ 日志（rAF 批量刷新，避免高频帧卡顿）
+    const logBox = $('log');
+    let logBuffer = [];
+    let logScheduled = false;
+    const TYPE_COLOR = {
+        LIKE: 'text-amber-300', AGG: 'text-emerald-300', STATE: 'text-sky-300', WELCOME: 'text-fuchsia-300',
+        ACK: 'text-violet-300', PONG: 'text-slate-400', ERROR: 'text-rose-400', OUT: 'text-cyan-300',
+        SYS: 'text-slate-500 italic', SYSERR: 'text-rose-400 italic', RAW: 'text-slate-300'
+    };
+
+    function logSys(text, isErr) { logLine('sys', text, isErr ? 'SYSERR' : 'SYS'); }
+
+    function logLine(dir, text, type) {
+        $('cntIn').textContent = fmt(state.cntIn);
+        $('cntOut').textContent = fmt(state.cntOut);
+        if (state.paused && dir !== 'sys') return;
+        logBuffer.push({ dir, text, type, t: new Date() });
+        if (logBuffer.length > MAX_LOG_LINES) logBuffer = logBuffer.slice(-MAX_LOG_LINES);
+        if (!logScheduled) { logScheduled = true; requestAnimationFrame(flushLog); }
+    }
+
+    function flushLog() {
+        logScheduled = false;
+        if (!logBuffer.length) return;
+        const frag = document.createDocumentFragment();
+        for (const item of logBuffer) {
+            const row = document.createElement('div');
+            row.className = 'flex gap-2 px-3 hover:bg-white/5';
+            const arrow = item.dir === 'in' ? '<span class="text-emerald-500">↓</span>'
+                        : item.dir === 'out' ? '<span class="text-cyan-400">↑</span>'
+                        : '<span class="text-slate-600">•</span>';
+            row.innerHTML = `<span class="text-slate-600 shrink-0">${ts(item.t)}</span>${arrow}<span class="break-all ${TYPE_COLOR[item.type] || 'text-slate-300'}">${esc(item.text)}</span>`;
+            frag.appendChild(row);
+        }
+        logBuffer = [];
+        logBox.appendChild(frag);
+        while (logBox.childElementCount > MAX_LOG_LINES) logBox.firstElementChild.remove();
+        if ($('autoScroll').checked) logBox.scrollTop = logBox.scrollHeight;
+    }
+
+    function ts(d) {
+        const p = (n, l = 2) => String(n).padStart(l, '0');
+        return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`;
+    }
+
+    // ------------------------------------------------------------ 统计 & 图表
+    const canvas = $('chart');
+    const ctx = canvas.getContext('2d');
+
+    function resizeCanvas() {
+        const dpr = window.devicePixelRatio || 1;
+        canvas.width = canvas.clientWidth * dpr;
+        canvas.height = canvas.clientHeight * dpr;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        drawChart();
+    }
+
+    function drawChart() {
+        const w = canvas.clientWidth, h = canvas.clientHeight, n = 60;
+        ctx.clearRect(0, 0, w, h);
+        ctx.strokeStyle = 'rgba(148,163,184,.12)';
+        ctx.lineWidth = 1;
+        for (let i = 1; i <= 3; i++) {
+            const y = Math.round(h * i / 4) + .5;
+            ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+        }
+        const max = Math.max(10, ...state.history.map(x => x.fps));
+        const bw = w / n;
+        state.history.forEach((x, i) => {
+            const bh = (x.fps / max) * (h - 14);
+            const xPos = (n - state.history.length + i) * bw;
+            ctx.fillStyle = x.mode === 'REALTIME' ? 'rgba(251,191,36,.85)' : 'rgba(52,211,153,.85)';
+            ctx.fillRect(xPos + 1, h - bh, Math.max(1, bw - 2), bh);
+        });
+        $('chartMax').textContent = `峰值 ${max} 帧/s · 近60s`;
+    }
+
+    setInterval(() => {
+        const { frames, likes } = state.sec;
+        state.sec.frames = 0; state.sec.likes = 0;
+        state.history.push({ fps: frames, mode: state.mode });
+        if (state.history.length > 60) state.history.shift();
+        $('statFps').textContent = fmt(frames);
+        $('statLps').textContent = fmt(likes);
+        $('statRatio').textContent = frames ? (likes / frames).toFixed(1) : '-';
+        $('statTotal').textContent = fmt(state.totalFrames);
+        drawChart();
+    }, 1000);
+
+    async function pollServer() {
+        try {
+            const s = await (await fetch('/api/state')).json();
+            $('srvConn').textContent = s.connections;
+            $('srvFrames').textContent = fmt(s.framesSent);
+            $('srvLikes').textContent = fmt(s.totalLikeEvents);
+            $('srvPlanned').textContent = s.simLikesLastSecond;
+            if (!state.ws || state.ws.readyState !== WebSocket.OPEN) applyState(s);
+        } catch (_) { /* 服务端未启动 */ }
+    }
+    setInterval(pollServer, 2000);
+
+    // ------------------------------------------------------------ 交互
+    async function api(url, method = 'POST') {
+        try {
+            const res = await fetch(url, { method });
+            if (!res.ok) throw new Error(res.status + ' ' + res.statusText);
+            const s = await res.json();
+            if (s.type === 'STATE') applyState(s);
+            return s;
+        } catch (e) {
+            logSys(`${method} ${url} 失败: ${e.message}`, true);
+        }
+    }
+
+    $('connBtn').addEventListener('click', () => {
+        const st = $('connBtn').dataset.status;
+        if (st === 'closed' || !st) connect(); else disconnect();
+    });
+    $('simSwitch').addEventListener('click', () => api('/api/sim/toggle'));
+    document.querySelectorAll('.mode-btn').forEach(b =>
+        b.addEventListener('click', () => { if (b.dataset.mode !== state.mode) api('/api/mode?value=' + b.dataset.mode); }));
+
+    $('posts').addEventListener('click', (e) => {
+        const subBtn = e.target.closest('[data-sub]');
+        const likeBtn = e.target.closest('[data-like]');
+        if (subBtn) {
+            const id = Number(subBtn.dataset.sub);
+            if (state.desired === null) state.desired = new Set();
+            if (state.subs.has(id)) { state.desired.delete(id); send({ type: 'UNSUB', postId: id }); }
+            else { state.desired.add(id); send({ type: 'SUB', postId: id }); }
+        } else if (likeBtn) {
+            api(`/api/posts/${likeBtn.dataset.like}/like`);
+        }
+    });
+    $('subAll').addEventListener('click', () => {
+        state.desired = new Set(state.posts.keys());
+        send({ type: 'SUB', postIds: [...state.desired] });
+    });
+    $('unsubAll').addEventListener('click', () => {
+        const ids = [...state.posts.keys()];
+        state.desired = new Set();
+        send({ type: 'UNSUB', postIds: ids });
+    });
+
+    $('pauseBtn').addEventListener('click', () => {
+        state.paused = !state.paused;
+        $('pauseBtn').textContent = state.paused ? '继续' : '暂停';
+        $('pauseBtn').classList.toggle('bg-amber-500/30', state.paused);
+        logSys(state.paused ? '日志已暂停（帧仍在接收与计数）' : '日志已恢复');
+    });
+    $('clearBtn').addEventListener('click', () => { logBox.innerHTML = ''; logBuffer = []; });
+    $('sendForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const v = $('sendInput').value.trim();
+        if (v) send(v);
+    });
+
+    // ------------------------------------------------------------ 启动
+    $('maxLines').textContent = MAX_LOG_LINES;
+    window.addEventListener('resize', resizeCanvas);
+    renderMode();
+    renderSim();
+    resizeCanvas();
+    connect();
+    pollServer();
+})();
+</script>
+</body>
+</html>
