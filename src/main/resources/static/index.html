@@ -1,207 +1,426 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>WebSocket 实时推送 & 聚合节流验证台</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <style>
-        body { font-family: ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
-        .bg-glow {
-            background:
-                radial-gradient(1200px 600px at 10% -10%, rgba(99,102,241,.18), transparent 60%),
-                radial-gradient(900px 500px at 110% 10%, rgba(217,70,239,.12), transparent 60%),
-                #020617;
-        }
-        @keyframes flash { 0% { color:#fbbf24; transform:scale(1.12); } 100% { transform:scale(1); } }
-        .flash { animation: flash .45s ease-out; display:inline-block; }
-        @keyframes pop { 0% { opacity:0; transform:translateY(6px); } 15% { opacity:1; transform:translateY(0); } 100% { opacity:0; transform:translateY(-16px); } }
-        .pop { animation: pop 1s ease-out forwards; }
-        .scroll-thin::-webkit-scrollbar { width:8px; }
-        .scroll-thin::-webkit-scrollbar-thumb { background:rgba(148,163,184,.25); border-radius:8px; }
-        .scroll-thin::-webkit-scrollbar-track { background:transparent; }
-    </style>
-</head>
-<body class="bg-glow min-h-screen text-slate-200">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Live Feed Lab · WebSocket 推送实验室</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%230a84ff'/%3E%3Cstop offset='1' stop-color='%23bf5af2'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cpath d='M17.5 5L8 18h7l-1.5 9L23 14h-7z' fill='white'/%3E%3C/svg%3E">
+<style>
+/* ============================================================
+   设计语言：参考 Apple 官网 / iOS 系统控件
+   - 浅灰底 #f5f5f7 + 白色大圆角卡片 + 极轻阴影
+   - 系统字体栈（SF Pro / PingFang / 微软雅黑）
+   - iOS 开关、分段控件、毛玻璃导航栏
+   - 零外部依赖，打开即渲染
+   ============================================================ */
+:root {
+    --bg: #f5f5f7;
+    --card: #ffffff;
+    --text: #1d1d1f;
+    --text2: #6e6e73;
+    --text3: #86868b;
+    --sep: rgba(0, 0, 0, .08);
+    --fill: rgba(118, 118, 128, .12);
+    --blue: #0071e3;
+    --blue-hover: #0077ed;
+    --green: #34c759;
+    --orange: #ff9f0a;
+    --red: #ff3b30;
+    --pink: #ff2d55;
+    --radius: 20px;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 6px 24px rgba(0, 0, 0, .05);
+    --ease: cubic-bezier(.3, .7, .4, 1);
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue",
+            "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+    font-family: var(--font);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 14px;
+    line-height: 1.47;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+code { font-family: var(--mono); font-size: .92em; padding: 1px 5px; border-radius: 5px; background: var(--fill); }
 
-<!-- ============ Header ============ -->
-<header class="sticky top-0 z-20 border-b border-white/10 bg-slate-950/70 backdrop-blur">
-    <div class="max-w-7xl mx-auto px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-        <div class="flex items-center gap-3">
-            <div class="h-10 w-10 rounded-xl bg-gradient-to-br from-indigo-500 to-fuchsia-500 grid place-items-center text-xl shadow-lg shadow-indigo-500/30">⚡</div>
-            <div>
-                <h1 class="text-lg font-semibold tracking-tight">WebSocket 实时推送 & 聚合节流验证台</h1>
-                <p class="text-xs text-slate-400">Spring Boot 3 · 原生 WebSocket · <code class="text-slate-300">/ws/feed</code></p>
+/* ---------- 导航栏（毛玻璃） ---------- */
+.nav {
+    position: sticky; top: 0; z-index: 50;
+    background: rgba(251, 251, 253, .72);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border-bottom: 1px solid var(--sep);
+}
+.nav-inner {
+    max-width: 1200px; margin: 0 auto; height: 56px; padding: 0 24px;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+}
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 16px; letter-spacing: -.01em; }
+.app-icon {
+    width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center;
+    background: linear-gradient(135deg, #0a84ff, #5e5ce6 55%, #bf5af2);
+    box-shadow: 0 2px 6px rgba(94, 92, 230, .35);
+}
+.nav-right { display: flex; align-items: center; gap: 10px; }
+
+.status {
+    display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px;
+    border-radius: 999px; background: rgba(0, 0, 0, .045); font-size: 13px; font-weight: 500;
+}
+.status .sid { font-family: var(--mono); font-size: 11px; color: var(--text3); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text3); flex: none; }
+.status[data-state=open] .dot { background: var(--green); animation: pulse 2s infinite; }
+.status[data-state=connecting] .dot,
+.status[data-state=reconnecting] .dot { background: var(--orange); animation: blink 1s infinite; }
+.status[data-state=closed] .dot { background: var(--red); }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(52, 199, 89, .55); } 70% { box-shadow: 0 0 0 7px rgba(52, 199, 89, 0); } 100% { box-shadow: 0 0 0 0 rgba(52, 199, 89, 0); } }
+@keyframes blink { 50% { opacity: .35; } }
+
+/* ---------- 按钮 ---------- */
+.btn {
+    height: 32px; padding: 0 16px; border-radius: 999px; font-size: 13px; font-weight: 500;
+    transition: background .2s, transform .1s, color .2s; white-space: nowrap;
+}
+.btn:active { transform: scale(.96); }
+.btn-primary { background: var(--blue); color: #fff; }
+.btn-primary:hover { background: var(--blue-hover); }
+.btn-gray { background: rgba(0, 0, 0, .06); color: var(--text); }
+.btn-gray:hover { background: rgba(0, 0, 0, .1); }
+.btn-link { color: var(--blue); font-size: 13px; font-weight: 500; padding: 4px 6px; border-radius: 6px; }
+.btn-link:hover { text-decoration: underline; }
+
+/* ---------- 布局 ---------- */
+.wrap { max-width: 1200px; margin: 0 auto; padding: 0 24px 48px; }
+.hero { text-align: center; padding: 56px 0 40px; }
+.eyebrow { font-size: 13px; font-weight: 600; color: var(--text2); letter-spacing: .02em; }
+.hero h1 {
+    margin-top: 10px; font-size: clamp(34px, 5.2vw, 56px); line-height: 1.07;
+    font-weight: 700; letter-spacing: -.03em;
+}
+.grad {
+    background: linear-gradient(90deg, #0a84ff, #5e5ce6 50%, #bf5af2);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.lead { margin: 14px auto 0; max-width: 620px; font-size: 19px; line-height: 1.42; color: var(--text2); letter-spacing: -.01em; }
+
+.grid-top { display: grid; grid-template-columns: 1fr 1fr 2fr; gap: 20px; }
+.grid-main { display: grid; grid-template-columns: 3fr 2fr; gap: 20px; margin-top: 20px; align-items: start; }
+@media (max-width: 1024px) {
+    .grid-top { grid-template-columns: 1fr 1fr; }
+    .grid-top .span-2 { grid-column: span 2; }
+    .grid-main { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+    .grid-top { grid-template-columns: 1fr; }
+    .grid-top .span-2 { grid-column: auto; }
+    .metrics { grid-template-columns: repeat(2, 1fr) !important; }
+    .status .sid { display: none; }
+}
+
+.card { background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow); padding: 24px; }
+.label { font-size: 13px; color: var(--text2); font-weight: 500; }
+.title { margin-top: 2px; font-size: 22px; font-weight: 600; letter-spacing: -.02em; }
+.note { margin-top: 16px; font-size: 13px; line-height: 1.55; color: var(--text2); }
+.card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+
+/* ---------- iOS 开关 ---------- */
+.switch {
+    position: relative; width: 51px; height: 31px; border-radius: 999px; flex: none;
+    background: #e9e9eb; transition: background .25s;
+}
+.switch span {
+    position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%;
+    background: #fff; box-shadow: 0 3px 8px rgba(0, 0, 0, .15), 0 1px 1px rgba(0, 0, 0, .16);
+    transition: transform .28s var(--ease);
+}
+.switch.on { background: var(--green); }
+.switch.on span { transform: translateX(20px); }
+
+/* ---------- iOS 分段控件 ---------- */
+.seg {
+    position: relative; display: grid; grid-template-columns: 1fr 1fr; margin-top: 14px;
+    padding: 2px; border-radius: 10px; background: var(--fill);
+}
+.seg-thumb {
+    position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc(50% - 2px);
+    background: #fff; border-radius: 8px;
+    box-shadow: 0 3px 8px rgba(0, 0, 0, .12), 0 3px 1px rgba(0, 0, 0, .04);
+    transition: transform .3s var(--ease);
+}
+.seg[data-mode=AGGREGATED] .seg-thumb { transform: translateX(100%); }
+.seg button {
+    position: relative; z-index: 1; height: 32px; font-size: 13px; font-weight: 500;
+    display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--text2);
+    transition: color .2s;
+}
+.seg button.active { color: var(--text); font-weight: 600; }
+.seg button i { width: 7px; height: 7px; border-radius: 50%; }
+
+/* ---------- 统计 ---------- */
+.metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+.metric-label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text2); font-weight: 500; }
+.metric-label i { width: 8px; height: 8px; border-radius: 50%; }
+.metric-value {
+    margin-top: 2px; font-size: 32px; font-weight: 600; letter-spacing: -.03em;
+    font-variant-numeric: tabular-nums; line-height: 1.15;
+}
+.metric-value small { font-size: 13px; font-weight: 500; color: var(--text3); margin-left: 3px; letter-spacing: 0; }
+.chart-wrap { margin-top: 18px; position: relative; }
+#chart { display: block; width: 100%; height: 92px; }
+.chart-foot {
+    margin-top: 10px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px;
+    font-size: 12px; color: var(--text3);
+}
+.legend { display: flex; gap: 14px; align-items: center; }
+.legend span { display: flex; align-items: center; gap: 5px; }
+.legend i { width: 8px; height: 8px; border-radius: 2px; }
+.server { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.server b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* ---------- 帖子列表（iOS inset grouped list） ---------- */
+.section-head { display: flex; align-items: baseline; justify-content: space-between; padding: 0 4px 10px; }
+.section-head h2 { font-size: 22px; font-weight: 600; letter-spacing: -.02em; }
+.section-head .hint { font-size: 13px; color: var(--text3); margin-left: 8px; font-weight: 400; }
+.list { background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+.empty { padding: 48px 24px; text-align: center; color: var(--text3); }
+.row { position: relative; display: flex; align-items: center; gap: 14px; padding: 16px 20px; }
+.row + .row::before { content: ""; position: absolute; top: 0; left: 74px; right: 0; height: 1px; background: var(--sep); }
+.row .avatar, .row .row-main, .row .likes { transition: opacity .3s; }
+.row.off .avatar, .row.off .row-main, .row.off .likes { opacity: .38; }
+.avatar {
+    width: 40px; height: 40px; border-radius: 50%; flex: none; display: grid; place-items: center;
+    color: #fff; font-weight: 600; font-size: 16px; text-transform: uppercase;
+}
+.row-main { flex: 1; min-width: 0; }
+.row-title { display: flex; align-items: baseline; gap: 8px; }
+.row-title strong { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-title span { font-size: 12px; color: var(--text3); flex: none; }
+.row-sub { font-size: 13px; color: var(--text2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-meta { margin-top: 5px; display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--text3); }
+.row-meta b { color: var(--text2); font-weight: 600; font-variant-numeric: tabular-nums; }
+.tag { padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--fill); color: var(--text3); }
+.tag.on { background: rgba(52, 199, 89, .14); color: #248a3d; }
+.likes { position: relative; width: 104px; text-align: right; flex: none; }
+.likes-label { font-size: 11px; color: var(--text3); font-weight: 500; }
+.likes-num { display: inline-block; font-size: 24px; font-weight: 600; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.pop { position: absolute; top: -6px; right: 0; font-size: 12px; font-weight: 600; color: #248a3d; opacity: 0; pointer-events: none; }
+.row-actions { display: flex; flex-direction: column; gap: 6px; flex: none; }
+.row-actions .btn { width: 76px; height: 28px; padding: 0; font-size: 12px; }
+.btn-like { background: rgba(255, 45, 85, .1); color: var(--pink); display: flex; align-items: center; justify-content: center; gap: 4px; }
+.btn-like:hover { background: rgba(255, 45, 85, .16); }
+
+@keyframes flash { 0% { color: var(--blue); transform: scale(1.08); } 100% { color: var(--text); transform: scale(1); } }
+.flash { animation: flash .45s var(--ease); }
+@keyframes pop { 0% { opacity: 0; transform: translateY(6px); } 15% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; transform: translateY(-14px); } }
+.pop.go { animation: pop 1s ease-out forwards; }
+
+/* ---------- 日志 ---------- */
+.log-card { padding: 0; display: flex; flex-direction: column; height: 640px; overflow: hidden; }
+.log-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 18px 20px 14px; border-bottom: 1px solid var(--sep); }
+.log-head h2 { font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
+.log-count { margin-top: 2px; font-size: 12px; color: var(--text3); font-variant-numeric: tabular-nums; }
+.log-count .in { color: #248a3d; font-weight: 600; }
+.log-count .out { color: var(--blue); font-weight: 600; }
+.log-tools { display: flex; align-items: center; gap: 6px; }
+.check { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text2); cursor: pointer; user-select: none; margin-right: 4px; }
+.check input { accent-color: var(--blue); width: 14px; height: 14px; }
+.log-tools .btn { height: 28px; padding: 0 12px; font-size: 12px; }
+.log-tools .btn.paused { background: rgba(255, 159, 10, .16); color: #c93400; }
+.log {
+    flex: 1; overflow-y: auto; background: #fbfbfd; padding: 8px 0;
+    font-family: var(--mono); font-size: 12px; line-height: 1.65;
+}
+.log::-webkit-scrollbar { width: 10px; }
+.log::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, .15); border-radius: 10px; border: 3px solid #fbfbfd; }
+.log-row { display: flex; gap: 8px; padding: 1px 16px; }
+.log-row:hover { background: rgba(0, 0, 0, .035); }
+.l-time { color: #aeaeb2; flex: none; }
+.l-dir { flex: none; width: 10px; text-align: center; font-weight: 700; }
+.l-dir.in { color: #248a3d; } .l-dir.out { color: var(--blue); } .l-dir.sys { color: #c7c7cc; }
+.l-text { word-break: break-all; color: #3a3a3c; }
+.t-LIKE { color: #c93400; } .t-AGG { color: #248a3d; } .t-STATE { color: #0071e3; }
+.t-WELCOME { color: #8944ab; } .t-ACK { color: #5856d6; } .t-PONG { color: var(--text3); }
+.t-ERROR, .t-SYSERR { color: #d70015; } .t-OUT { color: #0071a4; }
+.t-SYS { color: var(--text3); font-style: italic; }
+.log-form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--sep); background: #fff; }
+.field {
+    flex: 1; min-width: 0; height: 36px; padding: 0 12px; border-radius: 10px;
+    border: 1px solid rgba(0, 0, 0, .12); background: #fff; color: var(--text);
+    font-family: var(--mono); font-size: 12px; outline: none; transition: border-color .2s, box-shadow .2s;
+}
+.field:focus { border-color: var(--blue); box-shadow: 0 0 0 4px rgba(0, 113, 227, .15); }
+.log-form .btn { height: 36px; border-radius: 10px; }
+
+footer { margin-top: 36px; text-align: center; font-size: 12px; color: var(--text3); }
+</style>
+</head>
+<body>
+
+<!-- ================= 导航栏 ================= -->
+<header class="nav">
+    <div class="nav-inner">
+        <div class="brand">
+            <div class="app-icon">
+                <svg width="16" height="16" viewBox="0 0 24 24"><path d="M13.5 2L4 14h7l-1.5 8L19 10h-7z" fill="#fff"/></svg>
             </div>
+            Live Feed Lab
         </div>
-        <div class="flex items-center gap-3">
-            <div class="flex items-center gap-2 rounded-full bg-slate-900/80 px-4 py-2 ring-1 ring-white/10">
-                <span class="relative flex h-3 w-3">
-                    <span id="ledPing" class="absolute inline-flex h-full w-full rounded-full opacity-75"></span>
-                    <span id="led" class="relative inline-flex h-3 w-3 rounded-full bg-slate-500"></span>
-                </span>
-                <span id="connText" class="text-sm font-medium">未连接</span>
-                <span id="sessionId" class="text-xs text-slate-500 font-mono"></span>
+        <div class="nav-right">
+            <div id="connPill" class="status" data-state="closed">
+                <span class="dot"></span>
+                <span id="connText">未连接</span>
+                <span id="sessionId" class="sid"></span>
             </div>
-            <button id="connBtn" class="rounded-full px-4 py-2 text-sm font-medium ring-1 ring-white/10 bg-slate-800 hover:bg-slate-700 transition">连接</button>
+            <button id="connBtn" class="btn btn-primary">连接</button>
         </div>
     </div>
 </header>
 
-<main class="max-w-7xl mx-auto px-6 py-6 space-y-6">
+<main class="wrap">
+    <!-- ================= Hero ================= -->
+    <section class="hero">
+        <p class="eyebrow">Spring Boot 3 · 原生 WebSocket · /ws/feed</p>
+        <h1>实时推送，<span class="grad">聚合节流。</span></h1>
+        <p class="lead">同一股流量，两种推送策略。打开模拟流量、切换模式，<br>看看浏览器每秒收到的帧数如何变化。</p>
+    </section>
 
-    <!-- ============ Controls & Stats ============ -->
-    <section class="grid gap-4 lg:grid-cols-4">
-        <!-- 模拟流量 -->
-        <div class="rounded-2xl bg-slate-900/70 ring-1 ring-white/10 p-5 flex flex-col justify-between">
-            <div class="flex items-start justify-between gap-3">
+    <!-- ================= 控制 & 统计 ================= -->
+    <section class="grid-top">
+        <div class="card">
+            <div class="card-head">
                 <div>
-                    <div class="text-sm text-slate-400">模拟流量</div>
-                    <div id="simLabel" class="mt-1 text-xl font-semibold">已停止</div>
+                    <div class="label">模拟流量</div>
+                    <div id="simLabel" class="title">已停止</div>
                 </div>
-                <button id="simSwitch" role="switch" aria-checked="false"
-                        class="relative inline-flex h-8 w-14 shrink-0 items-center rounded-full bg-slate-700 transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-400/50">
-                    <span id="simKnob" class="inline-block h-6 w-6 translate-x-1 rounded-full bg-white shadow transition-transform"></span>
-                </button>
+                <button id="simSwitch" class="switch" role="switch" aria-checked="false" aria-label="模拟流量开关"><span></span></button>
             </div>
-            <p class="mt-4 text-xs text-slate-500 leading-relaxed">
-                调用 <code class="text-slate-300">POST /api/sim/toggle</code>，后端定时线程池每秒随机产生
-                <b class="text-slate-300">50~100</b> 次点赞（按权重分布到 5 条帖子）。
-            </p>
+            <p class="note">开启后，服务端定时线程池每秒随机产生 <b>50 ~ 100</b> 次点赞，按权重分布到 5 条帖子。</p>
         </div>
 
-        <!-- 推送模式 -->
-        <div class="rounded-2xl bg-slate-900/70 ring-1 ring-white/10 p-5 flex flex-col justify-between">
-            <div>
-                <div class="text-sm text-slate-400">推送模式</div>
-                <div class="mt-3 grid grid-cols-2 rounded-xl bg-slate-800/80 p-1 ring-1 ring-white/5">
-                    <button data-mode="REALTIME" class="mode-btn rounded-lg px-3 py-2 text-sm font-medium transition">⚡ 实时直推</button>
-                    <button data-mode="AGGREGATED" class="mode-btn rounded-lg px-3 py-2 text-sm font-medium transition">⏱ 1秒聚合</button>
-                </div>
+        <div class="card">
+            <div class="label">推送模式</div>
+            <div id="seg" class="seg" data-mode="REALTIME">
+                <span class="seg-thumb"></span>
+                <button data-mode="REALTIME"><i style="background:var(--orange)"></i>实时直推</button>
+                <button data-mode="AGGREGATED"><i style="background:var(--green)"></i>1 秒聚合</button>
             </div>
-            <p id="modeDesc" class="mt-4 text-xs text-slate-500 leading-relaxed"></p>
+            <p id="modeDesc" class="note"></p>
         </div>
 
-        <!-- 统计 + 图表 -->
-        <div class="lg:col-span-2 rounded-2xl bg-slate-900/70 ring-1 ring-white/10 p-5">
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        <div class="card span-2">
+            <div class="metrics">
                 <div>
-                    <div class="text-xs text-slate-400">接收帧 / 秒</div>
-                    <div id="statFps" class="text-2xl font-bold tabular-nums text-amber-300">0</div>
+                    <div class="metric-label"><i style="background:var(--orange)"></i>接收帧</div>
+                    <div class="metric-value"><span id="statFps">0</span><small>/秒</small></div>
                 </div>
                 <div>
-                    <div class="text-xs text-slate-400">点赞增量 / 秒</div>
-                    <div id="statLps" class="text-2xl font-bold tabular-nums text-emerald-300">0</div>
+                    <div class="metric-label"><i style="background:var(--green)"></i>点赞增量</div>
+                    <div class="metric-value"><span id="statLps">0</span><small>/秒</small></div>
                 </div>
                 <div>
-                    <div class="text-xs text-slate-400">每帧承载点赞</div>
-                    <div id="statRatio" class="text-2xl font-bold tabular-nums text-sky-300">-</div>
+                    <div class="metric-label"><i style="background:var(--blue)"></i>每帧承载</div>
+                    <div class="metric-value"><span id="statRatio">–</span><small>赞</small></div>
                 </div>
                 <div>
-                    <div class="text-xs text-slate-400">累计接收帧</div>
-                    <div id="statTotal" class="text-2xl font-bold tabular-nums">0</div>
+                    <div class="metric-label"><i style="background:#c7c7cc"></i>累计接收</div>
+                    <div class="metric-value"><span id="statTotal">0</span><small>帧</small></div>
                 </div>
             </div>
-            <div class="mt-4 relative">
-                <canvas id="chart" class="w-full h-24 block"></canvas>
-                <div class="absolute top-0 right-0 flex items-center gap-3 text-[11px] text-slate-400">
-                    <span class="flex items-center gap-1"><i class="inline-block h-2 w-2 rounded-sm bg-amber-400"></i>实时</span>
-                    <span class="flex items-center gap-1"><i class="inline-block h-2 w-2 rounded-sm bg-emerald-400"></i>聚合</span>
-                    <span id="chartMax" class="font-mono"></span>
+            <div class="chart-wrap"><canvas id="chart"></canvas></div>
+            <div class="chart-foot">
+                <div class="legend">
+                    <span><i style="background:var(--orange)"></i>实时直推</span>
+                    <span><i style="background:var(--green)"></i>1 秒聚合</span>
+                    <span id="chartMax"></span>
                 </div>
-            </div>
-            <div class="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-slate-500 font-mono">
-                <span>服务端在线连接: <b id="srvConn" class="text-slate-300">-</b></span>
-                <span>服务端累计推送帧: <b id="srvFrames" class="text-slate-300">-</b></span>
-                <span>服务端累计点赞事件: <b id="srvLikes" class="text-slate-300">-</b></span>
-                <span>近 1 秒模拟计划: <b id="srvPlanned" class="text-slate-300">-</b></span>
+                <div class="server">
+                    <span>在线 <b id="srvConn">–</b></span>
+                    <span>已推送 <b id="srvFrames">–</b> 帧</span>
+                    <span>点赞事件 <b id="srvLikes">–</b></span>
+                </div>
             </div>
         </div>
     </section>
 
-    <!-- ============ Posts & Log ============ -->
-    <section class="grid gap-6 lg:grid-cols-5">
-        <!-- 帖子 -->
-        <div class="lg:col-span-3 space-y-3">
-            <div class="flex items-center justify-between">
-                <h2 class="text-sm font-semibold text-slate-300">帖子 <span class="text-slate-500 font-normal">（点击右侧按钮发送 SUB / UNSUB）</span></h2>
-                <div class="flex gap-2">
-                    <button id="subAll" class="rounded-lg px-3 py-1.5 text-xs bg-indigo-500/20 text-indigo-200 ring-1 ring-indigo-400/30 hover:bg-indigo-500/30 transition">全部订阅</button>
-                    <button id="unsubAll" class="rounded-lg px-3 py-1.5 text-xs bg-slate-800 text-slate-300 ring-1 ring-white/10 hover:bg-slate-700 transition">全部退订</button>
+    <!-- ================= 帖子 & 日志 ================= -->
+    <section class="grid-main">
+        <div>
+            <div class="section-head">
+                <h2>帖子<span class="hint">订阅 / 退订会发送 SUB / UNSUB 指令</span></h2>
+                <div>
+                    <button id="subAll" class="btn-link">全部订阅</button>
+                    <button id="unsubAll" class="btn-link">全部退订</button>
                 </div>
             </div>
-            <div id="posts" class="space-y-3">
-                <div class="rounded-2xl bg-slate-900/50 ring-1 ring-white/10 p-8 text-center text-slate-500 text-sm">等待 WebSocket 连接…</div>
-            </div>
+            <div id="posts" class="list"><div class="empty">正在连接服务器…</div></div>
         </div>
 
-        <!-- 日志 -->
-        <div class="lg:col-span-2 rounded-2xl bg-slate-900/70 ring-1 ring-white/10 flex flex-col h-[640px]">
-            <div class="flex items-center justify-between gap-2 px-4 py-3 border-b border-white/10">
+        <div class="card log-card">
+            <div class="log-head">
                 <div>
-                    <h2 class="text-sm font-semibold text-slate-300">WebSocket 原始消息日志</h2>
-                    <div class="text-[11px] text-slate-500 font-mono">
-                        <span class="text-emerald-400">↓ <b id="cntIn">0</b></span>
-                        <span class="ml-2 text-cyan-400">↑ <b id="cntOut">0</b></span>
-                        <span class="ml-2">显示最近 <span id="maxLines"></span> 行</span>
+                    <h2>原始消息日志</h2>
+                    <div class="log-count">
+                        <span class="in">↓ <span id="cntIn">0</span></span>&nbsp;&nbsp;
+                        <span class="out">↑ <span id="cntOut">0</span></span>&nbsp;&nbsp;
+                        保留最近 <span id="maxLines"></span> 行
                     </div>
                 </div>
-                <div class="flex items-center gap-2 text-xs">
-                    <label class="flex items-center gap-1 text-slate-400 cursor-pointer select-none">
-                        <input id="autoScroll" type="checkbox" checked class="accent-indigo-500"> 自动滚动
-                    </label>
-                    <button id="pauseBtn" class="rounded-md px-2.5 py-1 bg-slate-800 ring-1 ring-white/10 hover:bg-slate-700">暂停</button>
-                    <button id="clearBtn" class="rounded-md px-2.5 py-1 bg-slate-800 ring-1 ring-white/10 hover:bg-slate-700">清空</button>
+                <div class="log-tools">
+                    <label class="check"><input id="autoScroll" type="checkbox" checked>自动滚动</label>
+                    <button id="pauseBtn" class="btn btn-gray">暂停</button>
+                    <button id="clearBtn" class="btn btn-gray">清空</button>
                 </div>
             </div>
-            <div id="log" class="flex-1 overflow-y-auto scroll-thin font-mono text-[11.5px] leading-5 py-2"></div>
-            <form id="sendForm" class="flex gap-2 p-3 border-t border-white/10">
-                <input id="sendInput" autocomplete="off"
-                       class="flex-1 min-w-0 rounded-lg bg-slate-950/70 px-3 py-2 text-xs font-mono ring-1 ring-white/10 focus:outline-none focus:ring-indigo-400/60"
-                       value='{"type":"SUB","postIds":[1,2]}'>
-                <button class="rounded-lg px-3 py-2 text-xs font-medium bg-indigo-500 hover:bg-indigo-400 text-white transition">发送</button>
+            <div id="log" class="log"></div>
+            <form id="sendForm" class="log-form">
+                <input id="sendInput" class="field" autocomplete="off" spellcheck="false" value='{"type":"SUB","postIds":[1,2]}'>
+                <button class="btn btn-primary">发送</button>
             </form>
         </div>
     </section>
 
-    <footer class="pb-6 text-center text-xs text-slate-600">
-        切换到「1秒聚合」后观察：接收帧/秒 大幅下降，而 点赞增量/秒 不变 —— 这就是聚合节流的价值。
-    </footer>
+    <footer>切换到「1 秒聚合」后：接收帧 / 秒 骤降，点赞增量 / 秒 不变 —— 这就是聚合节流的价值。</footer>
 </main>
 
 <script>
 (() => {
-    // ------------------------------------------------------------ 状态
+    'use strict';
+
+    // ================================================================ 常量 & 状态
     const WS_URL = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/feed';
     const MAX_LOG_LINES = 400;
-    const AVATAR_GRADIENTS = [
-        'from-indigo-500 to-violet-500', 'from-fuchsia-500 to-pink-500', 'from-sky-500 to-cyan-400',
-        'from-amber-500 to-orange-500', 'from-emerald-500 to-teal-400'
+    const AVATAR_BG = [
+        'linear-gradient(135deg,#5ac8fa,#007aff)',
+        'linear-gradient(135deg,#ff6482,#ff2d55)',
+        'linear-gradient(135deg,#bf5af2,#5e5ce6)',
+        'linear-gradient(135deg,#ffd60a,#ff9f0a)',
+        'linear-gradient(135deg,#63e6be,#30d158)'
     ];
+    const HEART = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>';
 
     const state = {
-        ws: null,
-        sessionId: null,
-        manualClose: false,
-        retry: 0,
-        reconnectTimer: null,
-        mode: 'REALTIME',
-        simRunning: false,
-        posts: new Map(),       // id -> {id,title,author,content,likes,frames}
-        subs: new Set(),        // 服务端确认的订阅
-        desired: null,          // 用户期望的订阅（断线重连后自动恢复）
+        ws: null, sessionId: null, manualClose: false, retry: 0, reconnectTimer: null,
+        mode: 'REALTIME', simRunning: false,
+        posts: new Map(),   // id -> {id,title,author,content,likes,frames}
+        subs: new Set(),    // 服务端确认的订阅
+        desired: null,      // 期望订阅（断线重连后自动恢复）
         sec: { frames: 0, likes: 0 },
         totalFrames: 0, cntIn: 0, cntOut: 0,
-        history: [],            // [{fps, mode}]
-        paused: false,
+        history: [], paused: false,
     };
 
     const $ = (id) => document.getElementById(id);
     const fmt = (n) => Number(n).toLocaleString('en-US');
+    const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-    // ------------------------------------------------------------ 连接
+    // ================================================================ 连接管理
     function connect() {
-        if (state.ws && (state.ws.readyState === WebSocket.CONNECTING || state.ws.readyState === WebSocket.OPEN)) return;
+        if (state.ws && state.ws.readyState <= WebSocket.OPEN) return;
         clearTimeout(state.reconnectTimer);
         state.manualClose = false;
         setConn('connecting');
@@ -242,28 +461,25 @@
     }
 
     function setConn(status, delay) {
-        const led = $('led'), ping = $('ledPing'), text = $('connText'), btn = $('connBtn');
-        const cfg = {
-            open:         ['bg-emerald-400', 'bg-emerald-400 animate-ping', '已连接', '断开'],
-            connecting:   ['bg-amber-400', 'bg-amber-400 animate-ping', '连接中…', '取消'],
-            reconnecting: ['bg-amber-500', 'bg-amber-500 animate-ping', `重连中（${Math.round((delay || 0) / 1000)}s）`, '取消'],
-            closed:       ['bg-rose-500', '', '已断开', '连接'],
+        $('connPill').dataset.state = status;
+        $('connText').textContent = {
+            open: '已连接', connecting: '连接中…', closed: '已断开',
+            reconnecting: `重连中 · ${Math.round((delay || 0) / 1000)}s`
         }[status];
-        led.className = 'relative inline-flex h-3 w-3 rounded-full ' + cfg[0];
-        ping.className = 'absolute inline-flex h-full w-full rounded-full opacity-75 ' + cfg[1];
-        text.textContent = cfg[2];
-        btn.textContent = cfg[3];
+        const btn = $('connBtn');
         btn.dataset.status = status;
-        $('sessionId').textContent = status === 'open' && state.sessionId ? '#' + state.sessionId.slice(0, 8) : '';
+        btn.textContent = status === 'closed' ? '连接' : status === 'open' ? '断开' : '取消';
+        btn.className = 'btn ' + (status === 'closed' ? 'btn-primary' : 'btn-gray');
+        $('sessionId').textContent = status === 'open' && state.sessionId ? state.sessionId.slice(0, 8) : '';
     }
 
-    // ------------------------------------------------------------ 收帧处理
+    // ================================================================ 收帧
     function onFrame(raw) {
         state.sec.frames++;
         state.totalFrames++;
         state.cntIn++;
         let msg = null;
-        try { msg = JSON.parse(raw); } catch (_) { /* 非 JSON 也照样记录 */ }
+        try { msg = JSON.parse(raw); } catch (_) { /* 非 JSON 照样记录 */ }
         logLine('in', raw, msg && msg.type ? msg.type : 'RAW');
         if (!msg) return;
 
@@ -278,7 +494,7 @@
                 break;
             case 'ACK':
                 state.subs = new Set(msg.subscribed || []);
-                state.desired = new Set(state.subs); // 断线重连后按此恢复订阅
+                state.desired = new Set(state.subs);
                 renderSubs();
                 break;
             case 'LIKE':
@@ -304,117 +520,96 @@
         state.sec.likes += delta || 0;
         const p = state.posts.get(id);
         if (!p) return;
-        // 多线程并发推送时帧可能乱序到达，取最大值保证单调递增
-        p.likes = Math.max(p.likes, likes);
+        p.likes = Math.max(p.likes, likes);   // 并发推送可能乱序，取最大值保证单调
         p.frames++;
-        const el = $('pl-' + id);
-        el.textContent = fmt(p.likes);
-        restartAnim(el, 'flash');
+        const num = $('pl-' + id);
+        num.textContent = fmt(p.likes);
+        restart(num, 'flash');
         $('pf-' + id).textContent = fmt(p.frames);
         $('pd-' + id).textContent = '+' + delta;
         const pop = $('pp-' + id);
         pop.textContent = '+' + delta;
-        restartAnim(pop, 'pop');
+        restart(pop, 'go');
     }
 
-    function restartAnim(el, cls) {
+    function restart(el, cls) {
         el.classList.remove(cls);
-        void el.offsetWidth; // 触发重排以重启动画
+        void el.offsetWidth;
         el.classList.add(cls);
     }
 
-    // ------------------------------------------------------------ 渲染
+    // ================================================================ 渲染
     function renderPosts(list) {
         const box = $('posts');
         box.innerHTML = '';
-        list.forEach((p, idx) => {
+        list.forEach((p, i) => {
             const old = state.posts.get(p.id);
-            state.posts.set(p.id, { ...p, frames: old ? old.frames : 0 });
-            const card = document.createElement('div');
-            card.id = 'post-' + p.id;
-            card.className = 'post-card rounded-2xl bg-slate-900/70 ring-1 ring-white/10 p-4 flex items-center gap-4 transition';
-            card.innerHTML = `
-                <div class="h-11 w-11 shrink-0 rounded-full bg-gradient-to-br ${AVATAR_GRADIENTS[idx % AVATAR_GRADIENTS.length]} grid place-items-center font-semibold uppercase">${esc(p.author[0] || '?')}</div>
-                <div class="flex-1 min-w-0">
-                    <div class="flex items-center gap-2">
-                        <span class="text-xs font-mono text-slate-500">#${p.id}</span>
-                        <span class="font-medium truncate">${esc(p.title)}</span>
-                        <span class="text-xs text-slate-500 shrink-0">@${esc(p.author)}</span>
-                    </div>
-                    <p class="text-sm text-slate-400 truncate">${esc(p.content)}</p>
-                    <div class="mt-1.5 flex items-center gap-4 text-[11px] text-slate-500 font-mono">
-                        <span>收到帧 <b id="pf-${p.id}" class="text-slate-300">${fmt(state.posts.get(p.id).frames)}</b></span>
-                        <span>最近变动 <b id="pd-${p.id}" class="text-slate-300">-</b></span>
-                        <span id="ps-${p.id}" class="rounded px-1.5 py-0.5 bg-slate-800 text-slate-400">未订阅</span>
+            const frames = old ? old.frames : 0;
+            state.posts.set(p.id, { ...p, frames });
+            const row = document.createElement('div');
+            row.className = 'row';
+            row.id = 'post-' + p.id;
+            row.innerHTML = `
+                <div class="avatar" style="background:${AVATAR_BG[i % AVATAR_BG.length]}">${esc((p.author || '?')[0])}</div>
+                <div class="row-main">
+                    <div class="row-title"><strong>${esc(p.title)}</strong><span>@${esc(p.author)}</span></div>
+                    <div class="row-sub">${esc(p.content)}</div>
+                    <div class="row-meta">
+                        <span>收到帧 <b id="pf-${p.id}">${fmt(frames)}</b></span>
+                        <span>最近 <b id="pd-${p.id}">–</b></span>
+                        <span id="ps-${p.id}" class="tag">未订阅</span>
                     </div>
                 </div>
-                <div class="relative w-28 text-right">
-                    <div class="text-[11px] text-slate-500">❤ 点赞</div>
-                    <span id="pl-${p.id}" class="text-2xl font-bold tabular-nums">${fmt(p.likes)}</span>
-                    <span id="pp-${p.id}" class="absolute -top-3 right-0 text-xs font-semibold text-emerald-400 opacity-0"></span>
+                <div class="likes">
+                    <div class="likes-label">点赞</div>
+                    <span id="pl-${p.id}" class="likes-num">${fmt(p.likes)}</span>
+                    <span id="pp-${p.id}" class="pop"></span>
                 </div>
-                <div class="flex flex-col gap-2 shrink-0">
-                    <button data-sub="${p.id}" class="sub-btn w-20 rounded-lg px-2 py-1.5 text-xs font-medium transition"></button>
-                    <button data-like="${p.id}" class="w-20 rounded-lg px-2 py-1.5 text-xs bg-slate-800 ring-1 ring-white/10 hover:bg-slate-700 transition">👍 +1</button>
+                <div class="row-actions">
+                    <button data-sub="${p.id}" class="btn btn-primary">订阅</button>
+                    <button data-like="${p.id}" class="btn btn-like">${HEART}+1</button>
                 </div>`;
-            box.appendChild(card);
+            box.appendChild(row);
         });
         renderSubs();
     }
 
     function renderSubs() {
         state.posts.forEach((_, id) => {
+            const row = $('post-' + id);
+            if (!row) return;
             const on = state.subs.has(id);
-            const card = $('post-' + id), btn = document.querySelector(`[data-sub="${id}"]`), tag = $('ps-' + id);
-            if (!card) return;
-            card.classList.toggle('opacity-50', !on);
+            row.classList.toggle('off', !on);
+            const btn = row.querySelector('[data-sub]');
             btn.textContent = on ? '退订' : '订阅';
-            btn.className = 'sub-btn w-20 rounded-lg px-2 py-1.5 text-xs font-medium transition ' +
-                (on ? 'bg-slate-800 text-slate-300 ring-1 ring-white/10 hover:bg-rose-500/20 hover:text-rose-200'
-                    : 'bg-indigo-500 text-white hover:bg-indigo-400');
+            btn.className = 'btn ' + (on ? 'btn-gray' : 'btn-primary');
+            const tag = $('ps-' + id);
             tag.textContent = on ? '已订阅' : '未订阅';
-            tag.className = 'rounded px-1.5 py-0.5 ' + (on ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-slate-400');
+            tag.className = 'tag' + (on ? ' on' : '');
         });
     }
 
     function renderMode() {
-        document.querySelectorAll('.mode-btn').forEach(b => {
-            const active = b.dataset.mode === state.mode;
-            const color = b.dataset.mode === 'REALTIME' ? 'bg-amber-500 text-slate-950' : 'bg-emerald-500 text-slate-950';
-            b.className = 'mode-btn rounded-lg px-3 py-2 text-sm font-medium transition ' +
-                (active ? color + ' shadow' : 'text-slate-400 hover:text-slate-200');
-        });
+        $('seg').dataset.mode = state.mode;
+        document.querySelectorAll('#seg button').forEach(b => b.classList.toggle('active', b.dataset.mode === state.mode));
         $('modeDesc').innerHTML = state.mode === 'REALTIME'
-            ? '每一次点赞立即推送一帧 <code class="text-amber-300">LIKE</code>，帧数 ≈ 点赞次数，高并发下浏览器与网络压力大。'
-            : '1 秒窗口内的点赞在服务端合并，窗口结束时每个连接只收到一帧 <code class="text-emerald-300">AGG</code>（含各帖最新总数与合并增量）。';
+            ? '每一次点赞立即推送一帧 <code>LIKE</code>。帧数 ≈ 点赞次数，高并发下浏览器与网络压力随之上升。'
+            : '1 秒窗口内的点赞在服务端合并，每个连接每秒只收到一帧 <code>AGG</code>，携带各帖最新总数与合并增量。';
     }
 
     function renderSim() {
         const on = state.simRunning;
         const sw = $('simSwitch');
+        sw.classList.toggle('on', on);
         sw.setAttribute('aria-checked', on);
-        sw.classList.toggle('bg-emerald-500', on);
-        sw.classList.toggle('bg-slate-700', !on);
-        $('simKnob').classList.toggle('translate-x-7', on);
-        $('simKnob').classList.toggle('translate-x-1', !on);
-        $('simLabel').innerHTML = on
-            ? '<span class="text-emerald-300">运行中</span> <span class="text-xs text-slate-500 font-normal">50~100 赞/秒</span>'
-            : '<span class="text-slate-300">已停止</span>';
+        $('simLabel').textContent = on ? '运行中' : '已停止';
+        $('simLabel').style.color = on ? '#248a3d' : '';
     }
 
-    function esc(s) {
-        return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    }
-
-    // ------------------------------------------------------------ 日志（rAF 批量刷新，避免高频帧卡顿）
+    // ================================================================ 日志（rAF 批量刷新）
     const logBox = $('log');
     let logBuffer = [];
     let logScheduled = false;
-    const TYPE_COLOR = {
-        LIKE: 'text-amber-300', AGG: 'text-emerald-300', STATE: 'text-sky-300', WELCOME: 'text-fuchsia-300',
-        ACK: 'text-violet-300', PONG: 'text-slate-400', ERROR: 'text-rose-400', OUT: 'text-cyan-300',
-        SYS: 'text-slate-500 italic', SYSERR: 'text-rose-400 italic', RAW: 'text-slate-300'
-    };
 
     function logSys(text, isErr) { logLine('sys', text, isErr ? 'SYSERR' : 'SYS'); }
 
@@ -431,13 +626,11 @@
         logScheduled = false;
         if (!logBuffer.length) return;
         const frag = document.createDocumentFragment();
-        for (const item of logBuffer) {
+        const arrows = { in: '↓', out: '↑', sys: '•' };
+        for (const it of logBuffer) {
             const row = document.createElement('div');
-            row.className = 'flex gap-2 px-3 hover:bg-white/5';
-            const arrow = item.dir === 'in' ? '<span class="text-emerald-500">↓</span>'
-                        : item.dir === 'out' ? '<span class="text-cyan-400">↑</span>'
-                        : '<span class="text-slate-600">•</span>';
-            row.innerHTML = `<span class="text-slate-600 shrink-0">${ts(item.t)}</span>${arrow}<span class="break-all ${TYPE_COLOR[item.type] || 'text-slate-300'}">${esc(item.text)}</span>`;
+            row.className = 'log-row';
+            row.innerHTML = `<span class="l-time">${ts(it.t)}</span><span class="l-dir ${it.dir}">${arrows[it.dir]}</span><span class="l-text t-${it.type}">${esc(it.text)}</span>`;
             frag.appendChild(row);
         }
         logBuffer = [];
@@ -451,7 +644,7 @@
         return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`;
     }
 
-    // ------------------------------------------------------------ 统计 & 图表
+    // ================================================================ 统计 & 图表
     const canvas = $('chart');
     const ctx = canvas.getContext('2d');
 
@@ -466,21 +659,26 @@
     function drawChart() {
         const w = canvas.clientWidth, h = canvas.clientHeight, n = 60;
         ctx.clearRect(0, 0, w, h);
-        ctx.strokeStyle = 'rgba(148,163,184,.12)';
+        ctx.strokeStyle = 'rgba(0,0,0,.06)';
         ctx.lineWidth = 1;
-        for (let i = 1; i <= 3; i++) {
-            const y = Math.round(h * i / 4) + .5;
+        for (let i = 0; i <= 3; i++) {
+            const y = Math.round((h - 1) * i / 3) + .5;
             ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
         }
         const max = Math.max(10, ...state.history.map(x => x.fps));
         const bw = w / n;
         state.history.forEach((x, i) => {
-            const bh = (x.fps / max) * (h - 14);
-            const xPos = (n - state.history.length + i) * bw;
-            ctx.fillStyle = x.mode === 'REALTIME' ? 'rgba(251,191,36,.85)' : 'rgba(52,211,153,.85)';
-            ctx.fillRect(xPos + 1, h - bh, Math.max(1, bw - 2), bh);
+            if (!x.fps) return;
+            const bh = Math.max(2, (x.fps / max) * (h - 8));
+            const xPos = (n - state.history.length + i) * bw + 1.5;
+            const bwi = Math.max(1, bw - 3);
+            ctx.fillStyle = x.mode === 'REALTIME' ? '#ff9f0a' : '#34c759';
+            ctx.beginPath();
+            if (ctx.roundRect) ctx.roundRect(xPos, h - bh, bwi, bh, [Math.min(3, bwi / 2), Math.min(3, bwi / 2), 0, 0]);
+            else ctx.rect(xPos, h - bh, bwi, bh);
+            ctx.fill();
         });
-        $('chartMax').textContent = `峰值 ${max} 帧/s · 近60s`;
+        $('chartMax').textContent = `近 60 秒 · 峰值 ${max} 帧/秒`;
     }
 
     setInterval(() => {
@@ -490,7 +688,7 @@
         if (state.history.length > 60) state.history.shift();
         $('statFps').textContent = fmt(frames);
         $('statLps').textContent = fmt(likes);
-        $('statRatio').textContent = frames ? (likes / frames).toFixed(1) : '-';
+        $('statRatio').textContent = frames ? (likes / frames).toFixed(1) : '–';
         $('statTotal').textContent = fmt(state.totalFrames);
         drawChart();
     }, 1000);
@@ -501,13 +699,12 @@
             $('srvConn').textContent = s.connections;
             $('srvFrames').textContent = fmt(s.framesSent);
             $('srvLikes').textContent = fmt(s.totalLikeEvents);
-            $('srvPlanned').textContent = s.simLikesLastSecond;
             if (!state.ws || state.ws.readyState !== WebSocket.OPEN) applyState(s);
         } catch (_) { /* 服务端未启动 */ }
     }
     setInterval(pollServer, 2000);
 
-    // ------------------------------------------------------------ 交互
+    // ================================================================ 交互
     async function api(url, method = 'POST') {
         try {
             const res = await fetch(url, { method });
@@ -516,16 +713,16 @@
             if (s.type === 'STATE') applyState(s);
             return s;
         } catch (e) {
-            logSys(`${method} ${url} 失败: ${e.message}`, true);
+            logSys(`${method} ${url} 失败：${e.message}`, true);
         }
     }
 
     $('connBtn').addEventListener('click', () => {
         const st = $('connBtn').dataset.status;
-        if (st === 'closed' || !st) connect(); else disconnect();
+        if (!st || st === 'closed') connect(); else disconnect();
     });
     $('simSwitch').addEventListener('click', () => api('/api/sim/toggle'));
-    document.querySelectorAll('.mode-btn').forEach(b =>
+    document.querySelectorAll('#seg button').forEach(b =>
         b.addEventListener('click', () => { if (b.dataset.mode !== state.mode) api('/api/mode?value=' + b.dataset.mode); }));
 
     $('posts').addEventListener('click', (e) => {
@@ -533,27 +730,18 @@
         const likeBtn = e.target.closest('[data-like]');
         if (subBtn) {
             const id = Number(subBtn.dataset.sub);
-            if (state.desired === null) state.desired = new Set();
-            if (state.subs.has(id)) { state.desired.delete(id); send({ type: 'UNSUB', postId: id }); }
-            else { state.desired.add(id); send({ type: 'SUB', postId: id }); }
+            send({ type: state.subs.has(id) ? 'UNSUB' : 'SUB', postId: id });
         } else if (likeBtn) {
             api(`/api/posts/${likeBtn.dataset.like}/like`);
         }
     });
-    $('subAll').addEventListener('click', () => {
-        state.desired = new Set(state.posts.keys());
-        send({ type: 'SUB', postIds: [...state.desired] });
-    });
-    $('unsubAll').addEventListener('click', () => {
-        const ids = [...state.posts.keys()];
-        state.desired = new Set();
-        send({ type: 'UNSUB', postIds: ids });
-    });
+    $('subAll').addEventListener('click', () => send({ type: 'SUB', postIds: [...state.posts.keys()] }));
+    $('unsubAll').addEventListener('click', () => send({ type: 'UNSUB', postIds: [...state.posts.keys()] }));
 
     $('pauseBtn').addEventListener('click', () => {
         state.paused = !state.paused;
         $('pauseBtn').textContent = state.paused ? '继续' : '暂停';
-        $('pauseBtn').classList.toggle('bg-amber-500/30', state.paused);
+        $('pauseBtn').classList.toggle('paused', state.paused);
         logSys(state.paused ? '日志已暂停（帧仍在接收与计数）' : '日志已恢复');
     });
     $('clearBtn').addEventListener('click', () => { logBox.innerHTML = ''; logBuffer = []; });
@@ -563,7 +751,7 @@
         if (v) send(v);
     });
 
-    // ------------------------------------------------------------ 启动
+    // ================================================================ 启动
     $('maxLines').textContent = MAX_LOG_LINES;
     window.addEventListener('resize', resizeCanvas);
     renderMode();
